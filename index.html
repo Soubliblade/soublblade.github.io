@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ArcGIS 实验：基于 Arcade 的自定义可视化</title>
+
+  <!-- 保持 4.32 版本 -->
+  <link rel="stylesheet" href="https://js.arcgis.com/4.32/esri/themes/light/main.css" />
+  <script src="https://js.arcgis.com/4.32/"></script>
+
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      font-family: "Microsoft YaHei", sans-serif;
+    }
+
+    .header {
+      height: 60px;
+      background-color: #1e293b;
+      color: white;
+      display: flex;
+      align-items: center;
+      padding: 0 20px;
+      font-size: 18px;
+      font-weight: bold;
+    }
+
+    .main {
+      flex: 1;
+      display: flex;
+    }
+
+    #mapView {
+      flex: 3;
+      height: 100%;
+    }
+
+    .sidebar {
+      flex: 1;
+      background: #f8fafc;
+      padding: 15px;
+      border-left: 1px solid #ddd;
+      overflow-y: auto;
+    }
+
+    .widget-box {
+      background: white;
+      padding: 12px;
+      margin-bottom: 12px;
+      border-radius: 6px;
+      box-shadow: 0 1px 3px #00000015;
+    }
+
+    .widget-box h4 {
+      margin-bottom: 8px;
+      color: #333;
+    }
+
+    #basemapSwitch {
+      width: 100%;
+      padding: 6px;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="header">ArcGIS 实验：基于 Arcade 的自定义可视化</div>
+
+  <div class="main">
+    <div id="mapView"></div>
+
+    <div class="sidebar">
+      <div class="widget-box">
+        <h4>🗺️ 图例</h4>
+        <div id="legendWidget"></div>
+      </div>
+      <div class="widget-box">
+        <h4>📍 图层列表</h4>
+        <div id="layerListWidget"></div>
+      </div>
+      <div class="widget-box">
+        <h4>🔍 搜索</h4>
+        <div id="searchWidget"></div>
+      </div>
+      <div class="widget-box">
+        <h4>📏 比例尺</h4>
+        <div id="scaleBarWidget"></div>
+      </div>
+
+      <div class="widget-box">
+        <h4>🌍 底图切换</h4>
+        <select id="basemapSwitch">
+          <option value="transparent">透明底图（无背景）</option>
+          <option value="streets-vector">街道地图（需网络）</option>
+          <option value="gray-vector">灰色底图（需网络）</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- ARCADE 表达式 -->
+  <script type="text/plain" id="winning-party">
+    var republican = $feature.MP06025a_B;
+    var democrat = $feature.MP06024a_B;
+    var independent = $feature.MP06026a_B;
+    var parties = [republican, democrat, independent];
+    return Decode( Max(parties),
+      republican, 'republican',
+      democrat, 'democrat',
+      independent, 'independent',
+      'n/a' );
+  </script>
+
+  <script type="text/plain" id="strength">
+    var republican = $feature.MP06025a_B;
+    var democrat = $feature.MP06024a_B;
+    var independent = $feature.MP06026a_B;
+    var parties = [republican, democrat, independent];
+    var total = Sum(parties);
+    var max = Max(parties);
+    return (max / total) * 100;
+  </script>
+
+  <script>
+    require([
+      "esri/Map",
+      "esri/views/MapView",
+      "esri/layers/FeatureLayer",
+      "esri/widgets/Legend",
+      "esri/widgets/LayerList",
+      "esri/widgets/Search",
+      "esri/widgets/ScaleBar"
+    ], function(Map, MapView, FeatureLayer, Legend, LayerList, Search, ScaleBar) {
+
+      const winnerArcade = document.getElementById("winning-party").text;
+      const strengthArcade = document.getElementById("strength").text;
+
+      // 1. 专题图层配置
+      const layer = new FeatureLayer({
+        portalItem: { id: "8444e275037549c1acab02d2626daaee" },
+        title: "美国各县注册选民政党分布",
+        opacity: 0.6,
+        popupTemplate: {
+          title: "{COUNTY}, {STATE}",
+          content: [{
+            type: "fields",
+            fieldInfos: [
+              { fieldName: "MP06024a_B", label: "民主党" },
+              { fieldName: "MP06025a_B", label: "共和党" },
+              { fieldName: "MP06026a_B", label: "独立党派" }
+            ]
+          }]
+        }
+      });
+
+      // 2. 地图实例（初始使用透明底图，避免网络加载超时）
+      const map = new Map({
+        basemap: null, // 透明底图，不加载任何在线瓦片
+        layers: [layer]
+      });
+
+      // 3. 视图实例
+      const view = new MapView({
+        container: "mapView",
+        map: map,
+        center: [-95, 38],
+        zoom: 4
+      });
+
+      // 关键修复：等待视图加载完成，再初始化渲染器和微件
+      view.when(function() {
+        // 给图层设置 Arcade 渲染器
+        layer.renderer = {
+          type: "unique-value",
+          valueExpression: winnerArcade,
+          uniqueValueInfos: [
+            { value: "democrat", symbol: createSymbol("#00c3ff"), label: "民主党" },
+            { value: "republican", symbol: createSymbol("#ff002e"), label: "共和党" },
+            { value: "independent", symbol: createSymbol("#faff00"), label: "独立/其他" },
+          ],
+          visualVariables: [
+            {
+              type: "opacity",
+              valueExpression: strengthArcade,
+              stops: [
+                { value: 33, opacity: 0.1 },
+                { value: 44, opacity: 0.5 }
+              ]
+            }
+          ]
+        };
+
+        // 初始化微件
+        new Legend({ view: view, container: "legendWidget" });
+        new LayerList({ view: view, container: "layerListWidget" });
+        new Search({ view: view, container: "searchWidget" });
+        new ScaleBar({ view: view, unit: "metric", container: "scaleBarWidget" });
+      });
+
+      // 4. 底图切换事件（兼容透明底图和在线底图）
+      document.getElementById("basemapSwitch").addEventListener("change", function(e){
+        const selectedBasemap = e.target.value;
+        console.log("切换到底图：", selectedBasemap);
+        if (selectedBasemap === "transparent") {
+          map.basemap = null; // 切换为透明底图
+        } else {
+          map.basemap = selectedBasemap; // 切换为在线底图（如果网络恢复会自动加载）
+        }
+      });
+
+      function createSymbol(color) {
+        return {
+          type: "simple-fill",
+          color: color,
+          outline: { width: 0.3, color: [0,0,0,0.2] }
+        };
+      }
+
+    });
+  </script>
+</body>
+</html>
